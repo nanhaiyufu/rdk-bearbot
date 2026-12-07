@@ -1,0 +1,25 @@
+---
+description: When user questions start with QA:, append the Q&A to qa.txt
+alwaysApply: true
+---
+
+# QA Log Rule
+
+When the user message starts with `QA:` (case-insensitive, optional space after colon):
+
+1. Answer the question normally.
+2. After answering, append the Q&A to the project root file `qa.txt` (create it if missing).
+3. Append format:
+
+```markdown
+## YYYY-MM-DD
+
+### Q
+<user question without the QA: prefix>
+
+### A
+<concise copy of the answer given>
+```
+
+4. Do not overwrite existing entries; always append.
+5. Briefly confirm that the entry was saved to `qa.txt`.

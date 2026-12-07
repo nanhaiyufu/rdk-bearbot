@@ -1,0 +1,104 @@
+# q1_mouth_talk —— 毛眉奇说话时嘴巴循环开合
+
+**目标**：只要毛眉奇在说话（**包括他自己跟用户对话**，不只是我们主动发的 TTS），
+嘴巴就循环「张开 ↔ 闭合」；说完立刻闭上停住。
+
+## 一、为什么不用现成办法（实测结论，别重复踩）
+
+| 试过的办法 | 结果 |
+|---|---|
+| 订阅 `/interaction/tts_status`（官方 `TtsStatus`） | ❌ `ImportError`：装的 `q1-sdk-v1.1.8.0` **没有这个消息定义**（同缺 `PlayStateChange`/`AgentShowText`/`GreetingState` 等，SDK 比机器人固件旧） |
+| 读 ALSA `/proc/asound/.../status` | ❌ 说话全程 `closed`。**语音不在 X5 上播**，X5 只是 ROS2 参与者 |
+| 用现有 36 个消息里找替代（`CommonState`/`NeckLightState`…） | ❌ 语义不符，没有能代表"正在说话"的 |
+| 麦克风能量判断 | ❌ 会把**用户说话**误判成机器人说话，嘴乱动 |
+
+**能用的事实**：`/interaction/tts_status` 话题**存在且有数据**，发布者 `aimrt_agent_node`
+（跑在机器人主控上），QoS = `BEST_EFFORT` + `TRANSIENT_LOCAL`。
+缺的只是**消息定义**，不是数据。
+
+## 二、解决办法：自建消息 overlay + raw 订阅
+
+1. 在板上建一个**只含 `TtsStatus` 一个消息**的独立包 `~/tts_msgs_ws`
+   （**原 SDK 一个字没改**，不 source 它就完全回到原状）。
+2. 用 `create_subscription(..., raw=True)` 收**原始 CDR 字节**——
+   DDS 类型匹配只看类型名，所以这样能匹配上发布者（实测订阅数 4→6，出现我们的节点）。
+3. 从字节里无 schema 提取字符串/标量，**先记录**，学出哪个值代表"正在说话"。
+4. 学明白后开 `--active`，驱动通道 13 做开合循环。
+
+> ⚠️ 占位定义 `uint8 placeholder` **只用于让订阅建立**。
+> 字段语义没确认前一律 `learn` 模式（**不动舵机**），避免按错字段乱动嘴。
+
+## 三、嘴部通道（沿用现有约定）
+
+| 项 | 值 | 出处 |
+|---|---|---|
+| 通道 | **13 = 嘴巴开合** | `servo_web.py` NAMES |
+| 闭嘴 | **135°** | `REST[13]=135`、`curious_look.sh` |
+| 张嘴 | **85°** | `curious_look.sh` |
+| 单程 | 300 ms | `MOUTH_MS=300` |
+| 软限位 | 40–135 | `LIMITS[13]=(40,135)`，代码内再钳一次 |
+| 下发 | `POST 127.0.0.1:8080/api/servo {id,angle,duration}` | 与表情/好奇段同一条链 |
+
+## 四、用法
+
+```bash
+cd ~/doc/4-robot/custom/mouth_talk
+
+# 1) 只记录，不动嘴（默认，安全）——先跑这个
+bash start.sh
+
+# 2) 物理自检：开合 4 次后闭嘴（会动舵机！）
+bash start.sh --demo 4 --active
+
+# 3) 正式启用（字段确认后再开）
+bash start.sh --active
+
+# 4) 不依赖 ROS 的兜底：只对我们主动发的 TTS 生效
+bash start.sh --no-ros --active
+```
+
+HTTP（默认 **8083**，避开 8080 servo-web / 8081 walk / 8082 joint-web）：
+
+```bash
+curl -s http://127.0.0.1:8083/status          # 状态 + 最近样本 + 学到的字段
+curl -X POST http://127.0.0.1:8083/mouth -d '{"on":true}'   # 外部(A方案/表情脚本)直接驱动
+curl -X POST http://127.0.0.1:8083/mouth -d '{"on":false}'
+```
+
+让路机制：`--busy-file /tmp/curious_busy`，该文件存在时**不抢嘴**
+（好奇段 `curious_look.sh` 自己会动通道 13，避免两处对打）。
+
+## 五、稳定性设计
+
+- **异常/退出必闭嘴**：`atexit` + `finally` + `stop()` 三重保证，不会张着嘴卡住。
+- **看门狗**：`talk_timeout=25s` 没收到结束信号也强制闭嘴（防状态丢包）。
+- **信号丢失自愈**：`signal_grace=1.5s`，短暂丢信号不立刻停，避免嘴抽动。
+- **限速**：两次下发间隔 ≥250ms，不刷爆串口/HTTP。
+- **限位钳位**：任何路径过来的角度都钳进 40–135。
+- **服务级自愈**：`mouth-talk.service` `Restart=always` / `RestartSec=3`。
+- **零侵入**：不改 `servo_web.py`、`arm_look.py`、原 SDK；overlay 只在本脚本里 source。
+
+## 六、安装 / 回滚
+
+```bash
+# 安装服务（默认 learn 模式，不动嘴）
+sudo cp mouth-talk.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now mouth-talk
+tail -f ~/mouth_talk.log
+
+# 关掉
+sudo systemctl disable --now mouth-talk
+
+# 彻底回滚（连 overlay 一起不要）
+sudo systemctl disable --now mouth-talk
+rm -rf ~/tts_msgs_ws          # 原 SDK 从未被修改，删掉即恢复
+```
+
+## 七、当前状态
+
+- [x] 消息 overlay 编译通过、`import TtsStatus` 成功
+- [x] raw 订阅**匹配成功**（`ros2 topic info -v` 里出现我们的节点）
+- [x] 嘴形引擎 + HTTP + 兜底 + 服务自愈 已写好
+- [ ] **学字段**：需要一次真实说话（唤醒「你好启仔」说句话即可）来采样
+- [ ] 字段确认后开 `--active`，真机验证"说话循环开合、说完闭嘴"

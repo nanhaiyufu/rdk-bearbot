@@ -1,0 +1,1 @@
+[INFO] [1795853364.088412495] [pc_force_shutdown_guard]: Watching /aima/hal/bms/state; on shutdown intent → LIVE force poweroff (delay=1.0s)

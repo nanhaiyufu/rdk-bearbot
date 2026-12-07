@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+
+"""
+MC Action and Motion Control Example Script
+
+Description:
+  This script demonstrates how to control robot actions and motions using the SetMcAction and SetMcMotion services.
+  Supports both interactive action mode and automatic motion execution with state machine transitions.
+
+Prerequisites:
+  - MC (Motion Control) service must be running
+  - Robot must be in a safe environment for motion testing
+  - The shared action switcher plans supported state transitions
+
+Usage:
+  python3 set_mc_action.py --ros-args -p type:=<type> -p motion:=<motion_name>
+
+Example:
+  # Interactive action mode
+  python3 set_mc_action.py --ros-args -p type:=action
+  
+  # Execute specific motion with auto-transition
+  python3 set_mc_action.py --ros-args -p type:=motion -p motion:=INTRO_POSE7
+
+Parameters:
+  - type: Control type, either 'action' or 'motion' (required)
+  - action_desc: Action description string (used in action mode)
+  - motion: Motion name to execute (required when type=motion)
+"""
+
+import time
+
+import rclpy
+import rclpy.logging
+from rclpy.node import Node
+
+from aimdk_msgs.msg import CommonRequest, CommonState, McActionStatus, RequestHeader
+from aimdk_msgs.srv import GetMcAction, SetMcMotion
+
+from common.mc_action_switcher import McActionSwitchOptions, McActionSwitcher
+
+SERVICE_CALL_TIMEOUT_SEC = 2.0
+MAX_RETRY_COUNT = 3
+
+
+class SetMcActionClient(Node):
+    def __init__(self):
+        super().__init__('set_mc_action_client')
+        self.type = self.declare_parameter('type', '').value
+        self.action_desc = self.declare_parameter('action_desc', '').value
+        self.motion = self.declare_parameter('motion', '').value
+
+        self.set_motion_client = self.create_client(
+            SetMcMotion, '/aimdk_5Fmsgs/srv/SetMcMotion'
+        )
+        self.get_client = self.create_client(
+            GetMcAction, '/aimdk_5Fmsgs/srv/GetMcAction'
+        )
+        self.get_logger().info(
+            'SetMcAction client node created with '
+            f'type={self.type} action_desc={self.action_desc} '
+            f'motion={self.motion}'
+        )
+
+    def call_service_with_retry(self, client, request, service_name: str, timeout_sec=None, max_retries=None):
+        """带重试机制的服务调用"""
+        if timeout_sec is None:
+            timeout_sec = SERVICE_CALL_TIMEOUT_SEC
+        if max_retries is None:
+            max_retries = MAX_RETRY_COUNT
+            
+        for i in range(max_retries):
+            future = client.call_async(request)
+            rclpy.spin_until_future_complete(self, future, timeout_sec=timeout_sec)
+
+            if future.done():
+                return future
+
+            self.get_logger().info(f'{service_name} attempt {i+1}/{max_retries} timed out, retrying...')
+            time.sleep(0.2)
+        
+        self.get_logger().error(f'{service_name} failed after {max_retries} attempts')
+        return None
+
+    def execute(self) -> bool:
+        if not self.validate_parameters():
+            return False
+
+        self.wait_for_services()
+
+        if self.type == 'action':
+            try:
+                # 只执行一次动作
+                current_id, current_desc, current_status = self.get_action_status()
+                self.get_logger().info(f'Current Action is: {current_desc}')
+                
+                try:
+                    if not self.action_desc:
+                        target_action = input(
+                        f"Current Action is: {current_desc}, please input the expected Action "
+                        "according to the motion control state machine transition logic in the "
+                        "interface documentation. The Action you need to switch: "
+                        ).strip()
+                    else:
+                        target_action = self.action_desc
+                except EOFError:
+                    return True
+
+                if not target_action:
+                    self.get_logger().error("No target action specified")
+                    return False
+
+                switcher = McActionSwitcher(self)
+                options = McActionSwitchOptions(
+                    source="set_mc_action",
+                    total_timeout=20.0,
+                )
+                result = switcher.switch_to(target_action, options)
+                if result.success:
+                    print("\nSwitch succeeded!")
+                else:
+                    print("Switch failed, please confirm if the expected Action complies with the state machine transition logic")
+                    self.get_logger().error(
+                        f"Action switch failed: {result.message}"
+                    )
+                return result.success
+            except KeyboardInterrupt:
+                return True
+        else:
+            switcher = McActionSwitcher(self)
+            options = McActionSwitchOptions(
+                source="set_mc_action",
+                total_timeout=30.0,
+            )
+            result = switcher.switch_to("BIPED_WALK_RUN", options)
+            if not result.success:
+                current_action = result.current_action or "(unknown)"
+                self.get_logger().error(
+                    "Failed to switch from "
+                    f"{current_action} to BIPED_WALK_RUN: {result.message}"
+                )
+                return False
+
+            # Execute final target motion
+            if not self.set_motion(self.motion):
+                return False
+            return self.wait_for_motion()
+
+    def validate_parameters(self) -> bool:
+        if not self.type:
+            self.get_logger().error(
+                "Parameter 'type' must be set. Use 'action' or 'motion'."
+            )
+            return False
+
+        if self.type not in ('action', 'motion'):
+            self.get_logger().error(
+                f"Invalid parameter 'type': {self.type}. "
+                "Use 'action' or 'motion'."
+            )
+            return False
+
+        if self.type == 'motion' and not self.motion:
+            self.get_logger().error(
+                "Parameter 'motion' must be set when type=motion."
+            )
+            return False
+
+        return True
+
+    def wait_for_service(self, client, service_name: str):
+        while not client.wait_for_service(timeout_sec=2.0):
+            if not rclpy.ok():
+                return
+            self.get_logger().info(f'Service unavailable, waiting: {service_name}')
+        self.get_logger().info(f'Service available: {service_name}')
+
+    def wait_for_services(self):
+        """Check only the necessary services based on the operation type."""
+        # GetMcAction is required for both types to query the current state
+        self.wait_for_service(self.get_client, '/aimdk_5Fmsgs/srv/GetMcAction')
+
+        if self.type == 'motion':
+            self.wait_for_service(self.set_motion_client, '/aimdk_5Fmsgs/srv/SetMcMotion')
+
+    def set_motion(self, motion_name: str) -> bool:
+        try:
+            max_attempts = 5
+            request_timeout_sec = 1.0
+
+            for attempt in range(1, max_attempts + 1):
+                request = SetMcMotion.Request()
+                request.header = RequestHeader()
+                request.header.stamp = self.get_clock().now().to_msg()
+                request.source = 'set_mc_action'
+                request.motion = motion_name
+                request.type = SetMcMotion.Request.MIMIC_QY
+                request.interrupt = False
+
+                self.get_logger().info(
+                    'Sending SetMcMotion request '
+                    f'({attempt}/{max_attempts}): motion={motion_name} '
+                    'interrupt=False'
+                )
+
+                future = self.set_motion_client.call_async(request)
+                rclpy.spin_until_future_complete(
+                    self, future, timeout_sec=request_timeout_sec
+                )
+
+                if not future.done():
+                    self.get_logger().warning(
+                        'SetMcMotion request attempt '
+                        f'{attempt}/{max_attempts} failed or timed out.'
+                    )
+                    continue
+
+                response = future.result()
+                if response is None:
+                    self.get_logger().warning(
+                        'SetMcMotion request attempt '
+                        f'{attempt}/{max_attempts} failed or timed out.'
+                    )
+                    continue
+
+                code = response.response.header.code
+                state = response.response.state.value
+                task_id = response.response.task_id
+
+                if code == 0 and state in (
+                    CommonState.SUCCESS,
+                    CommonState.RUNNING,
+                ):
+                    self.get_logger().info(
+                        'SetMcMotion request accepted by service: '
+                        f'code={code} state={state} task_id={task_id}'
+                    )
+                    return True
+
+                self.get_logger().warning(
+                    'SetMcMotion request attempt '
+                    f'{attempt}/{max_attempts} was not accepted: '
+                    f'code={code} state={state} task_id={task_id}'
+                )
+
+            self.get_logger().error(
+                f'Failed to set motion after {max_attempts} attempts.'
+            )
+            return False
+        except Exception as e:
+            self.get_logger().error(f'Exception occurred: {e}')
+            return False
+
+    def wait_for_motion(
+        self,
+        timeout_sec: float = 10.0,
+        poll_interval_sec: float = 0.2,
+    ) -> bool:
+        deadline = time.monotonic() + timeout_sec
+
+        self.get_logger().info(
+            'Waiting for current motion action to reach RUNNING state...'
+        )
+
+        while rclpy.ok() and time.monotonic() < deadline:
+            action_id, action_desc, status = self.get_action_status()
+            if action_desc is None or status is None:
+                time.sleep(poll_interval_sec)
+                continue
+
+            if status == McActionStatus.RUNNING:
+                self.get_logger().info(
+                    'Current motion action is running: '
+                    f'action_id={action_id} action_desc={action_desc} '
+                    f'status={status}'
+                )
+                return True
+
+            time.sleep(poll_interval_sec)
+
+        self.get_logger().error(
+            'Timed out waiting for current motion action to reach RUNNING state.'
+        )
+        return False
+
+    def get_action_status(self):
+        try:
+            request = GetMcAction.Request()
+            request.request = CommonRequest()
+            request.request.header.stamp = self.get_clock().now().to_msg()
+
+            future = self.call_service_with_retry(
+                self.get_client, request, "GetMcAction"
+            )
+            if future is None:
+                self.get_logger().warning(
+                    'Get current action request service call failed or timed out.'
+                )
+                return None, None, None
+
+            response = future.result()
+            if response is None:
+                self.get_logger().warning(
+                    'Get current action request service call failed or timed out.'
+                )
+                return None, None, None
+
+            return (
+                response.info.current_action.value,
+                response.info.action_desc,
+                response.info.status.value,
+            )
+        except Exception as e:
+            self.get_logger().error(f'Exception occurred: {e}')
+            return None, None, None
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = None
+    try:
+        node = SetMcActionClient()
+        ok = node.execute()
+
+        node.destroy_node()
+        node = None
+        if rclpy.ok():
+            rclpy.shutdown()
+        return 0 if ok else 1
+    except KeyboardInterrupt:
+        if node is not None:
+            node.destroy_node()
+            node = None
+        if rclpy.ok():
+            rclpy.shutdown()
+        return 0
+    except Exception as e:
+        rclpy.logging.get_logger('main').error(
+            f'Program exited with exception: {e}'
+        )
+        if node is not None:
+            node.destroy_node()
+            node = None
+        if rclpy.ok():
+            rclpy.shutdown()
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

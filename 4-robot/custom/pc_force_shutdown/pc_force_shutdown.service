@@ -1,0 +1,23 @@
+[Unit]
+Description=Force-poweroff this PC when robot BMS reports shutdown intent
+Documentation=file:///home/sunrise/doc/4-robot/custom/pc_force_shutdown/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sunrise
+Group=sunrise
+WorkingDirectory=/home/sunrise/doc/4-robot/custom/pc_force_shutdown
+# start.sh detects INVOCATION_ID and runs in foreground (no nohup/pid file).
+ExecStart=/home/sunrise/doc/4-robot/custom/pc_force_shutdown/start.sh
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+KillMode=control-group
+# Durable copy beside journal (intent lines also flushed by the guard itself).
+StandardOutput=append:/home/sunrise/doc/4-robot/custom/pc_force_shutdown/logs/systemd_guard.log
+StandardError=append:/home/sunrise/doc/4-robot/custom/pc_force_shutdown/logs/systemd_guard.log
+
+[Install]
+WantedBy=multi-user.target

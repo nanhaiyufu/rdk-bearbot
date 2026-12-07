@@ -1,0 +1,19 @@
+[Unit]
+Description=MouMeiQi Mouth Talk (speak -> mouth open/close loop)
+# 嘴形靠 servo-web(8080) 下发，必须等它就绪
+After=network-online.target servo-web.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sunrise
+WorkingDirectory=/home/sunrise/doc/4-robot/custom/mouth_talk
+# 默认只记录、不动嘴（安全）。字段学明白后把 --active 加上即可。
+ExecStart=/bin/bash /home/sunrise/doc/4-robot/custom/mouth_talk/start.sh --port 8083
+Restart=always
+RestartSec=3
+StandardOutput=append:/home/sunrise/mouth_talk.log
+StandardError=append:/home/sunrise/mouth_talk.log
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>follow_bringup</name>
+  <version>0.3.0</version>
+  <description>人体跟随系统 launch、参数与 systemd 示例</description>
+  <maintainer email="sunrise@example.com">sunrise</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_python</buildtool_depend>
+
+  <exec_depend>follow_manager</exec_depend>
+  <exec_depend>voice_alert</exec_depend>
+  <exec_depend>follow_msgs</exec_depend>
+  <exec_depend>mono2d_body_detection</exec_depend>
+  <exec_depend>hand_lmk_detection</exec_depend>
+  <exec_depend>hand_gesture_detection</exec_depend>
+  <exec_depend>hobot_stereonet</exec_depend>
+  <exec_depend>mipi_cam</exec_depend>
+  <exec_depend>websocket</exec_depend>
+  <exec_depend>hobot_codec</exec_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

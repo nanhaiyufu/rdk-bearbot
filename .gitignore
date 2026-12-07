@@ -1,0 +1,29 @@
+# Robot SSH private keys. Vendor layout is <SN>/id_ed25519_<SN>_soc0.
+# Never commit these; they log into the robot as user "run".
+QY01BAL2610000012/
+id_ed25519*
+*_soc0
+*.pem
+*.key
+
+# Local secrets
+.env
+.env.*
+!.env.example
+*credentials*
+*secret*
+
+# Python bytecode (covers 2-audio and 4-robot/custom; 1-camera already ignores these)
+__pycache__/
+*.py[cod]
+
+# colcon / ROS build trees
+build/
+install/
+log/
+bags/
+
+# Editor / OS
+.DS_Store
+*.swp
+*~
