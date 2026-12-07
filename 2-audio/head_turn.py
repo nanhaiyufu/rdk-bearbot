@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Point the bear head at a ListenGo azimuth and hold it 20° up.
+"""Point the bear head at a ListenGo azimuth and publish that degree.
 
 Yaw and pitch use the same serial frame as ../3-motor/:
   /dev/ttyS1, 9600 8N1, !M,<ms>,H<pulse>,P<pulse>
@@ -7,9 +7,15 @@ H is pitch. Looking up increases H, so +20° from rest is H:110.
 P is yaw, limited to 50–130 (±40°). A turn speeds up after it starts
 and slows down again as it reaches the target. Other face joints are not sent.
 
-    python3 head_turn.py              # print frames, do not move
-    python3 head_turn.py --move       # open /dev/ttyS1 and move
+    source /opt/ros/humble/setup.bash
+    python3 head_turn.py              # publish DOA, print frames, do not move
+    python3 head_turn.py --move       # also open /dev/ttyS1 and move
     python3 head_turn.py --move --flip
+
+The neck moves only with --move. Without it the frames are printed and
+/dev/ttyS1 stays closed. Every RMS-gated estimate is also published as
+std_msgs/Int32 on /doa/degree: 0° is the back of the head, 180° is
+straight ahead, in steps of 5.
 
 The six-channel stream is used only to estimate azimuth. Nothing is written to disk.
 """
@@ -30,6 +36,7 @@ from serial_reader import (
 
 MOTOR_PORT = "/dev/ttyS1"
 MOTOR_BAUD = 9600
+DOA_TOPIC = "/doa/degree"
 
 
 class NeckPort:
@@ -110,16 +117,36 @@ class NeckPort:
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Turn the bear head toward ListenGo DOA")
+    parser = argparse.ArgumentParser(
+        description="Publish ListenGo DOA degrees and, with --move, turn the neck")
     parser.add_argument("--move", action="store_true",
-                        help="send frames to the neck. Default is print only")
+                        help="send frames to the neck. Default prints frames only")
     parser.add_argument("--flip", action="store_true",
                         help="reverse yaw if the head turns away from the sound")
     parser.add_argument("--motor-port", default=MOTOR_PORT)
+    parser.add_argument("--topic", default=DOA_TOPIC,
+                        help="std_msgs/Int32 topic for the azimuth in degrees")
     parser.add_argument("-p", "--control-port", default=DEFAULT_CONTROL_PORT)
     parser.add_argument("--raw-audio-port", default=DEFAULT_AUDIO_PORT)
     parser.add_argument("-b", "--baudrate", type=int, default=115200)
     args = parser.parse_args(argv)
+
+    try:
+        import rclpy
+        from rclpy.node import Node
+        from rclpy.signals import SignalHandlerOptions
+        from std_msgs.msg import Int32
+    except ImportError:
+        print("rclpy is not available. Source /opt/ros/humble/setup.bash first.",
+              file=sys.stderr)
+        return 1
+
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+    node = Node("head_doa")
+    publisher = node.create_publisher(Int32, args.topic, 10)
+    spin = threading.Thread(
+        target=rclpy.spin, args=(node,), name="doa-spin", daemon=True)
+    spin.start()
 
     aim = doa_neck.NeckAim(sign=-1 if args.flip else 1)
     neck = NeckPort(args.motor_port, dry_run=not args.move)
@@ -127,6 +154,9 @@ def main(argv=None):
         args.control_port, args.raw_audio_port, args.baudrate, pcm_file=None)
 
     def on_doa(angle, rms, now):
+        message = Int32()
+        message.data = int(angle)
+        publisher.publish(message)
         try:
             command = aim.push(angle, rms, now)
         except Exception as exc:
@@ -144,20 +174,28 @@ def main(argv=None):
         neck.send(doa_neck.pitch_frame())
         if not reader.open_serial():
             return 1
-        print("listening. head pitch is held at %s° (up %s°). q then Enter quits." % (
-            doa_neck.PITCH_HOLD, doa_neck.HEAD_UP))
+        print("publishing %s (std_msgs/Int32). "
+              "0° is the back of the head, 180° is straight ahead. "
+              "head pitch is held at %s° (up %s°)%s. q then Enter quits." % (
+                  args.topic, doa_neck.PITCH_HOLD, doa_neck.HEAD_UP,
+                  "" if args.move else "; neck serial is closed"))
         reader.read_messages()
     except KeyboardInterrupt:
         print("\nstopping")
         reader.running = False
     finally:
         neck.stop()
+        reader.running = False
         try:
             reader.send_stop_original_audio()
         except Exception:
             pass
         neck.close()
         reader.close_serial()
+        if rclpy.ok():
+            rclpy.shutdown()
+        spin.join(timeout=2.0)
+        node.destroy_node()
     return 0
 
 

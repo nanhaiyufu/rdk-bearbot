@@ -18,6 +18,17 @@ SIDE=${1:-left}
 DRY=${DRY:-0}
 PORT=${PORT:-/dev/ttyS1}
 
+# 下发通道（2026-12-07 改）：默认走 servo-web 的 /api/frame，不再自己开串口。
+# 原因：本脚本原先 exec 3>/dev/ttyS1，与 servo_web.py 抢同一个串口，
+# 所以 perception_pkg/start_test.sh 只能 stop arm-look 来回避，抬手转头就被硬停了。
+# 走 HTTP 后所有写入都过 servo_web 的同一把锁，两个功能可以共存。
+#   TRANSPORT=http   （默认）经 8080 下发，并申请头部独占窗口，追视期间让位
+#   TRANSPORT=serial 老行为，直接写串口，仅在 servo-web 没起时用
+TRANSPORT=${TRANSPORT:-http}
+API=${API:-http://127.0.0.1:8080}
+OWNER=${OWNER:-arm-look}
+CURL_MAX=${CURL_MAX:-3}
+
 # 舵机是先加速后减速的梯形曲线：给的时间必须够走完整个行程，
 # 否则没到位就被下一帧接管，看起来只是轻微抽动而不是真的开合。
 # 参考：耳朵 30° 行程用 180ms；嘴巴 70° 行程要按比例放大。
@@ -53,20 +64,40 @@ declare -A LIMITS=(
     [G]="30 170" [F]="50 140" [S]="30 170" [W]="50 140"
     [M]="65 135"
 )
+# 字母通道 -> servo-web 的舵机号（与 servo_web.py 的 JOINTS/NAMES 一致）
+declare -A SID=([H]=8 [P]=16 [E]=5 [X]=24 [G]=7 [F]=6 [S]=19 [W]=23 [M]=13)
 
 ELAPSED_MS=0
+HOLD_APPLIED=0
+# 头部独占窗口：覆盖整段编排 + 回中 + 余量，服务端上限 8000ms
+HOLD_MS=$((HOLD_TOTAL_MS + POSE_MS + 500))
+if ((HOLD_MS > 8000)); then HOLD_MS=8000; fi
 
 if [[ $DRY != 1 ]]; then
-    stty -F "$PORT" 9600 raw cs8 -parenb -cstopb \
-        -crtscts -ixon -ixoff clocal -echo
-    exec 3>"$PORT"
+    if [[ $TRANSPORT == serial ]]; then
+        stty -F "$PORT" 9600 raw cs8 -parenb -cstopb \
+            -crtscts -ixon -ixoff clocal -echo
+        exec 3>"$PORT"
+    elif ! command -v curl >/dev/null 2>&1; then
+        printf '[ERROR] TRANSPORT=http 需要 curl；或改用 TRANSPORT=serial\n' >&2
+        exit 2
+    fi
 fi
 
-trap 'printf "\n[停止] 不再发送新目标。\n"; exit 130' INT
+# 无论正常结束还是中途报错，都把头部交还给追视，不用等窗口超时
+release_head() {
+    if [[ $DRY != 1 && $TRANSPORT != serial && $HOLD_APPLIED == 1 ]]; then
+        curl -sS -m "$CURL_MAX" -o /dev/null -X POST "$API/api/release" 2>/dev/null || true
+    fi
+}
+
+trap 'release_head; printf "\n[停止] 不再发送新目标。\n"; exit 130' INT
+trap release_head EXIT
 
 # move 时长 通道:角度 ...  其余通道沿用上段目标
 move() {
     local ms=$1 item channel angle bounds low high pulse frame wait_ms delay
+    local targets body resp
     shift
 
     for item in "$@"; do
@@ -92,7 +123,28 @@ move() {
     done
 
     if [[ $DRY != 1 ]]; then
-        printf '%s\n' "$frame" >&3
+        if [[ $TRANSPORT == serial ]]; then
+            printf '%s\n' "$frame" >&3
+        else
+            targets=''
+            for channel in "${CHANNELS[@]}"; do
+                targets+="${targets:+,}\"${SID[$channel]}\":${TARGET[$channel]}"
+            done
+            body="{\"duration\":$ms,\"owner\":\"$OWNER\",\"targets\":{$targets}"
+            # 只在第一帧申请独占窗口，后续帧不续期，避免窗口被无限拖长
+            if ((HOLD_APPLIED == 0)); then
+                body+=",\"hold_ms\":$HOLD_MS"
+            fi
+            body+='}'
+            resp=$(curl -sS -m "$CURL_MAX" -o /dev/null -w '%{http_code}' \
+                -H 'Content-Type: application/json' -X POST --data "$body" \
+                "$API/api/frame" 2>/dev/null || echo 000)
+            if [[ $resp != 200 ]]; then
+                printf '[ERROR] /api/frame 返回 %s（servo-web 在跑吗？）\n' "$resp" >&2
+                return 1
+            fi
+            HOLD_APPLIED=1
+        fi
     fi
     printf '[TX] %s\n' "$frame"
 

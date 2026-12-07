@@ -1,6 +1,6 @@
 # rdk-bearbot
 
-Programs for a teddy-bear robot, running on a D-Robotics RDK X5. The X5 runs the vision models, drives the bear-head servos, and is the ROS2 client that talks to the robot body.
+Programs for a bear robot, running on a D-Robotics RDK X5. The X5 runs the vision models, drives the bear-head servos, and is the ROS2 client that talks to the robot body.
 
 ## Board
 
