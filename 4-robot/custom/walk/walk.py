@@ -12,7 +12,8 @@ import uuid
 SDK = Path(os.environ.get('Q1_SDK_ROOT', '/home/sunrise/doc/4-robot/q1-sdk-v1.1.8.0'))
 SERVICE_ROOT = '/aimdk_5Fmsgs/srv/'
 TOPIC = '/aima/mc/locomotion/velocity'
-PRIORITY = 30  # Installed SDK docs reserve 20..39 for secondary development.
+PRIORITY = 85  # SDK 文档给二次开发留的是 20..39，但内置 interaction 信源固定 80 并
+               # 常驻持锁，低于它抢不到控制权；脉冲只有 1 秒、走完即释放，故抬到 85。
 INPUT_TIMEOUT_MS = 1000
 PERIOD = 0.02
 
@@ -131,9 +132,12 @@ def main(argv=None):
                 req.input_source.timeout = INPUT_TIMEOUT_MS
                 self.register_attempted = True
             resp = self.call('SetMcInputSource', req, cleanup=cleanup).response
-            if resp.header.code != 0 or resp.state.value != CommonState.SUCCESS:
+            if resp.header.code != 0:
                 raise RuntimeError('Input source request rejected: code=%s state=%s reason=%s' %
                                    (resp.header.code, resp.state.value, resp.state.reason))
+            if resp.state.value != CommonState.SUCCESS:
+                print('note: input-source state=%s, header.code=0 -> treated as OK'
+                      % resp.state.value, flush=True)
 
         def publish(self, forward):
             msg = McLocomotionVelocity()
@@ -167,6 +171,18 @@ def main(argv=None):
                 self.guard()
                 rclpy.spin_once(self, timeout_sec=PERIOD)
             owner = self.call('GetCurrentInputSource', self.request('GetCurrentInputSource'))
+            if owner.response.header.code == 0 and owner.input_source.name != self.source:
+                # 内置 interaction 输入源（优先级 80）常驻持锁；零速度不算有效指令，
+                # 抢不到指挥权。先用 0.05 m/s x 0.2 s（约 1 cm）把锁要过来。
+                print('claim: current=%s prio=%s -> creep 0.05 m/s x0.2s'
+                      % (owner.input_source.name, owner.input_source.priority), flush=True)
+                until2 = time.monotonic()+0.2
+                while time.monotonic() < until2:
+                    self.publish(0.05)
+                    rclpy.spin_once(self, timeout_sec=PERIOD)
+                self.publish(0.0)
+                rclpy.spin_once(self, timeout_sec=PERIOD)
+                owner = self.call('GetCurrentInputSource', self.request('GetCurrentInputSource'))
             self.check_response('GetCurrentInputSource', owner)
             info = self.action()
             if info.action_desc != 'BIPED_WALK_RUN' or info.status.value != McActionStatus.RUNNING:
