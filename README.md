@@ -13,7 +13,6 @@ This repository is for one board: the **RDK X5** (8GB).
 
 Walking, speech playback, and joint state stay on the robot. Code in this tree calls those services from the X5. It does not reimplement the robot's motion stack.
 
-The vendor motion SDK is a local checkout only. Put it at `4-robot/q1-sdk-v1.1.8.0/` on the machine that builds the clients. That directory is gitignored and is not part of this repository.
 
 ## Layout
 
