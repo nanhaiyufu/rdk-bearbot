@@ -22,7 +22,6 @@ Walking, speech playback, and joint state stay on the robot. Code in this tree c
 | `2-audio/` | Direction of arrival from the six-mic array, then turn the bear head toward the sound. See `2-audio/docs/head-turn.md`. |
 | `3-motor/` | Shell scripts that drive the local facial servos on `/dev/ttyS1`. |
 | `4-robot/custom/` | X5 clients for the robot body: listen to speech and touch, short walks, look toward a raised arm, move the mouth while speech plays, a joint monitor page, TTS, and shutdown helpers. See `4-robot/custom/README.md`. |
-| `5-interaction/` | Notes for the interaction design (talk, follow, raise a hand). Not a running program yet. |
 
 ## Follow on the X5
 
